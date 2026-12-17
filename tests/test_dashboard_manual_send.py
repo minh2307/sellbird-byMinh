@@ -79,6 +79,29 @@ def test_campaign_with_no_prospects_has_no_recipients(client, env):
 # ── Mark as sent ──
 
 
+def test_people_can_list_older_contacts_with_recorded_email_sends(client, env):
+    with sqlite3.connect(env["db"]) as db:
+        db.executemany(
+            "INSERT INTO prospects (id, email, status, created_at) VALUES (?, ?, ?, ?)",
+            [(f"new-{i}", f"new-{i}@example.com", "new", "2026-01-02") for i in range(201)]
+            + [
+                ("manual", "manual@example.com", "new", "2026-01-01"),
+                ("native", "native@example.com", "replied", "2026-01-01"),
+                ("queued", "queued@example.com", "queued", "2026-01-01"),
+                ("optout", "optout@example.com", "opted_out", "2026-01-01"),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO outbox (id, prospect_id, status) VALUES (?, ?, ?)",
+            [("out-native", "native", "sent"), ("out-queued", "queued", "approved")],
+        )
+    assert client.post("/api/prospects/manual/sent").json()["sent"] is True
+    assert len(client.get("/api/prospects").json()) == 200
+    people = client.get("/api/prospects?include_all=true").json()
+    assert len(people) == 205
+    assert {person["id"] for person in people if person["email_sent"]} == {"manual", "native"}
+
+
 def test_mark_sent_and_undo(client, env):
     _prospect(env, "p1", "a@acme.test")
     assert client.post("/api/prospects/p1/sent", json={"sent": True}).json()["sent"] is True

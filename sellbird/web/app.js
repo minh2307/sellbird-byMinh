@@ -2684,7 +2684,7 @@ function fbCampaign(i) {
 
 // Search and the stage filter live outside the list, so the 15-second refresh
 // re-renders rows without losing what you typed.
-let _contactQuery = '', _contactFilter = 'all', _contactSource = 'all';
+let _contactQuery = '', _contactFilter = 'all', _contactSource = 'all', _contactEmail = 'all', _contactPage = 0;
 let _pipeline = null;   // /api/pipeline: stage and source names, sequence length
 const STAGE_FALLBACK = {new: 'New', talking: 'Talking', meeting_booked: 'Meeting booked',
                         proposal: 'Proposal', won: 'Won', lost: 'Lost'};
@@ -2700,7 +2700,7 @@ function sourceName(key) {
 
 async function loadProspects() {
   const el = document.getElementById('prospects-table');
-  const [data, pipe] = await Promise.all([api('/api/prospects'), api('/api/pipeline')]);
+  const [data, pipe] = await Promise.all([api('/api/prospects?include_all=true'), api('/api/pipeline')]);
   if (!data) { el.innerHTML = offlineState(); return; }
   _prospects = data;
   if (pipe && !pipe.error) _pipeline = pipe;
@@ -2725,9 +2725,10 @@ async function loadProspects() {
       '<div class="toolbar">' +
       '<label class="search">' + icon('discover') +
         '<input class="form-input" id="contact-search" type="search" placeholder="Search name, company, email" ' +
-        'aria-label="Search people" oninput="_contactQuery=this.value;renderContacts()"></label>' +
+        'aria-label="Search people" oninput="_contactQuery=this.value;renderContacts(0)"></label>' +
+      '<div class="chips" id="contact-email-filters" role="group" aria-label="Filter by email status"></div>' +
       '<div class="chips" id="contact-sources" role="group" aria-label="Filter by source"></div>' +
-      '</div><div id="contact-rows"></div>';
+      '</div><div id="contact-rows" tabindex="-1"></div>';
     // A rebuild after an offline blip must show the search still applied.
     document.getElementById('contact-search').value = _contactQuery;
   }
@@ -2749,8 +2750,9 @@ function contactMatches(p, f) {
   return f === 'all' || stageOf(p) === f;
 }
 
-function setContactFilter(f) { _contactFilter = f; renderContacts(); }
-function setContactSource(s) { _contactSource = s; renderContacts(); }
+function setContactFilter(f) { _contactFilter = f; renderContacts(0); }
+function setContactSource(s) { _contactSource = s; renderContacts(0); }
+function setContactEmail(status) { _contactEmail = status; renderContacts(0); }
 
 // Move someone to another stage. It sends nothing; a booking goes through
 // markMeeting, which also stops their follow-ups.
@@ -2823,38 +2825,62 @@ function contactRow(p, i) {
     (_optOut.id === p.id ? '<div class="row-detail">' + optOutPanel(p) + '</div>' : '');
 }
 
-const CONTACTS_SHOWN = 200;   // rows drawn at once; search narrows the rest
+const CONTACTS_PER_PAGE = 50;
 
-function renderContacts() {
+function showContactsPage(page) {
+  renderContacts(page);
+  document.getElementById('contact-rows').focus();
+}
+
+function renderContacts(page = _contactPage) {
   const rowsEl = document.getElementById('contact-rows');
   const filtersEl = document.getElementById('contact-filters');
   if (!rowsEl) return;
   const q = _contactQuery.trim().toLowerCase();
   const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title].join(' ').toLowerCase().includes(q);
   const inSource = p => _contactSource === 'all' || sourceOf(p) === _contactSource;
+  const inStage = p => contactMatches(p, _contactFilter);
+  const emailMatches = (p, status) => status === 'all' || p.email_sent === (status === 'sent');
+  const inEmail = p => emailMatches(p, _contactEmail);
+  const emailFilters = [['all', 'All email statuses'], ['sent', 'Sent'], ['unsent', 'Not sent']];
+  document.getElementById('contact-email-filters').innerHTML = emailFilters.map(([status, label]) =>
+    '<button type="button" class="chip-btn' + (status === _contactEmail ? ' on' : '') +
+    '" aria-pressed="' + (status === _contactEmail) + '" onclick="setContactEmail(\'' + status + '\')">' +
+    label + ' <b>' + _prospects.filter(p => emailMatches(p, status) && found(p) && inSource(p) && inStage(p)).length +
+    '</b></button>').join('');
   const stages = [['all', 'Everyone']].concat(Object.keys(stageNames()).map(k => [k, stageNames()[k]]));
   filtersEl.innerHTML = stages.map(f =>
     '<button type="button" class="stage' + (f[0] === _contactFilter ? ' on' : '') + '" aria-pressed="' + (f[0] === _contactFilter) +
       '" onclick="setContactFilter(\'' + f[0] + '\')"><b>' +
-      _prospects.filter(p => contactMatches(p, f[0]) && found(p) && inSource(p)).length + '</b><span>' + escHtml(f[1]) + '</span></button>'
+      _prospects.filter(p => contactMatches(p, f[0]) && found(p) && inSource(p) && inEmail(p)).length + '</b><span>' + escHtml(f[1]) + '</span></button>'
   ).join('');
   const sources = [...new Set(_prospects.map(sourceOf))].sort();
   const sourcesEl = document.getElementById('contact-sources');
   if (sourcesEl) sourcesEl.innerHTML = [['all', 'All sources']].concat(sources.map(s => [s, sourceName(s)])).map(s =>
     '<button type="button" class="chip-btn' + (s[0] === _contactSource ? ' on' : '') + '" aria-pressed="' + (s[0] === _contactSource) +
       '" onclick="setContactSource(' + jsq(s[0]) + ')">' + escHtml(s[1]) + ' <b>' +
-      _prospects.filter(p => (s[0] === 'all' || sourceOf(p) === s[0]) && found(p)).length + '</b></button>').join('');
+      _prospects.filter(p => (s[0] === 'all' || sourceOf(p) === s[0]) && found(p) && inEmail(p)).length + '</b></button>').join('');
 
-  const rows = _prospects.map((p, i) => [p, i]).filter(([p]) => contactMatches(p, _contactFilter) && found(p) && inSource(p));
+  const rows = _prospects.map((p, i) => [p, i]).filter(([p]) => inStage(p) && found(p) && inSource(p) && inEmail(p));
   if (!rows.length) {
+    _contactPage = 0;
     rowsEl.innerHTML = '<div class="w">' + emptyState(icon('discover'), 'No matches',
       'Nothing matches that search and filter.') + '</div>';
     return;
   }
-  rowsEl.innerHTML = '<div class="w">' + rows.slice(0, CONTACTS_SHOWN).map(([p, i]) => contactRow(p, i)).join('') +
-    '<p class="w-f">' + (rows.length > CONTACTS_SHOWN ? 'Showing the first ' + CONTACTS_SHOWN + ' of ' : '') +
-    rows.length + ' of ' + _prospects.length + ' people' +
-    (rows.length > CONTACTS_SHOWN ? '. Search to narrow it down.' : '') + '</p></div>';
+  const pages = Math.ceil(rows.length / CONTACTS_PER_PAGE);
+  _contactPage = Math.min(Math.max(0, page), pages - 1);
+  const start = _contactPage * CONTACTS_PER_PAGE;
+  const end = Math.min(start + CONTACTS_PER_PAGE, rows.length);
+  const pager = pages > 1
+    ? ' <button type="button" class="btn btn-ghost btn-sm" ' + (_contactPage === 0 ? 'disabled ' : '') +
+      'onclick="showContactsPage(' + (_contactPage - 1) + ')">&larr; Prev</button> ' +
+      'Page ' + (_contactPage + 1) + ' of ' + pages +
+      ' <button type="button" class="btn btn-ghost btn-sm" ' + (_contactPage === pages - 1 ? 'disabled ' : '') +
+      'onclick="showContactsPage(' + (_contactPage + 1) + ')">Next &rarr;</button>'
+    : '';
+  rowsEl.innerHTML = '<div class="w">' + rows.slice(start, end).map(([p, i]) => contactRow(p, i)).join('') +
+    '<p class="w-f">' + (start + 1) + '–' + end + ' of ' + plural(rows.length, 'person', 'people') + pager + '</p></div>';
 }
 
 // Why someone is opted out, and undoing it. Sellbird never moves anyone off
