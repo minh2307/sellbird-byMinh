@@ -1423,14 +1423,28 @@ async def get_usage():
 
 
 @app.get("/api/prospects")
-async def get_prospects():
-    rows = await query_db("SELECT * FROM prospects ORDER BY created_at DESC LIMIT 200")
+async def get_prospects(include_all: bool = False):
+    if include_all:
+        from sellbird.state import MANUAL_SEND_KEY
+
+        rows = await query_db("""
+            SELECT p.*, (
+                EXISTS (SELECT 1 FROM outbox AS o WHERE o.prospect_id = p.id AND o.status = 'sent')
+                OR EXISTS (SELECT 1 FROM settings AS s WHERE s.key = ? || p.id AND s.value <> '')
+            ) AS email_sent
+            FROM prospects AS p
+            ORDER BY p.created_at DESC, p.id DESC
+        """, (MANUAL_SEND_KEY,))
+    else:
+        rows = await query_db("SELECT * FROM prospects ORDER BY created_at DESC LIMIT 200")
     # Someone whose opt-out was undone keeps a way to see what happened.
     undone = {r["pid"] for r in await query_db(
         "SELECT DISTINCT json_extract(details_json, '$.prospect_id') AS pid FROM actions "
         "WHERE action_type = 'opt_out_undone' AND json_valid(details_json)")}
     for r in rows:
         r["opt_out_undone"] = r.get("id") in undone
+        if include_all:
+            r["email_sent"] = bool(r["email_sent"])
     return rows
 
 
