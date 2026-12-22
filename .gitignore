@@ -58,3 +58,11 @@ sellbird.yaml.*
 harvey.local.yaml
 harvey.local.yaml.*
 harvey.yaml.*
+
+eglobaltelecare/
+
+# VPS mailer local data & logs (keep scripts only)
+vps_mailer/candidates.csv
+vps_mailer/*.json
+vps_mailer/*.jsonl
+vps_mailer/*.csv
