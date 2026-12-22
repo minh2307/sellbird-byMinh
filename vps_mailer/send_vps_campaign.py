@@ -98,14 +98,27 @@ def verify_smtp_auth(env: dict[str, str]) -> str:
     return f"{host}:{port} ({user})"
 
 
-def build_email_msg(from_addr: str, to_addr: str, subject: str, body: str) -> EmailMessage:
+def build_email_msg(
+    from_addr: str,
+    to_addr: str,
+    subject: str,
+    body: str,
+    reply_to: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+) -> EmailMessage:
+    effective_reply_to = reply_to or from_addr
     msg = EmailMessage()
     msg["From"] = formataddr((DISPLAY_NAME, from_addr))
     msg["To"] = to_addr
     msg["Subject"] = subject
-    msg["Reply-To"] = REPLY_TO
-    msg["List-Unsubscribe"] = f"<mailto:{REPLY_TO}?subject=unsubscribe>"
+    msg["Reply-To"] = effective_reply_to
+    msg["List-Unsubscribe"] = f"<mailto:{effective_reply_to}?subject=unsubscribe>"
     msg["Message-ID"] = make_msgid(domain=from_addr.partition("@")[2])
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
     msg.set_content(body)
     return msg
 
@@ -123,9 +136,12 @@ def send_smtp(env: dict[str, str], msg: EmailMessage) -> str:
     return msg["Message-ID"]
 
 
-def send_gmail(access_token: str, msg: EmailMessage) -> str:
+def send_gmail(access_token: str, msg: EmailMessage, thread_id: str | None = None) -> str:
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
-    payload = json.dumps({"raw": raw}).encode("utf-8")
+    body_obj: dict[str, str] = {"raw": raw}
+    if thread_id:
+        body_obj["threadId"] = thread_id
+    payload = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
         data=payload,
@@ -199,14 +215,15 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--mailbox", choices=["all", "smtp", "gmail"], default="all")
-    ap.add_argument("--limit", type=int, default=100, help="Max emails per mailbox")
+    ap.add_argument("--limit-smtp", type=int, default=200, help="Max emails for info@rikkeiportal.io.vn")
+    ap.add_argument("--limit-gmail", type=int, default=200, help="Max emails for work2307.contact@gmail.com")
     ap.add_argument("--delay-min", type=float, default=25.0)
     ap.add_argument("--delay-max", type=float, default=55.0)
     args = ap.parse_args()
 
     env = load_env(BASE / ".env")
     token_path = BASE / "gmail_token.json"
-    batch_path = BASE / "batch_monday_200.json"
+    batch_path = BASE / "batch_monday_300.json" if (BASE / "batch_monday_300.json").is_file() else BASE / "batch_monday_200.json"
     log_path = BASE / "sent_log.jsonl"
     demo_path = BASE / "campaign_demo.json"
 
@@ -220,8 +237,8 @@ def main() -> None:
     batch = json.loads(batch_path.read_text(encoding="utf-8"))
     sent_set = load_sent_set(log_path)
 
-    a_queue = [x for x in batch["batch_a_smtp"] if x["email"].lower() not in sent_set][:args.limit] if args.mailbox in ("all", "smtp") else []
-    b_queue = [x for x in batch["batch_b_gmail"] if x["email"].lower() not in sent_set][:args.limit] if args.mailbox in ("all", "gmail") else []
+    a_queue = [x for x in batch["batch_a_smtp"] if x["email"].lower() not in sent_set][:args.limit_smtp] if args.mailbox in ("all", "smtp") else []
+    b_queue = [x for x in batch["batch_b_gmail"] if x["email"].lower() not in sent_set][:args.limit_gmail] if args.mailbox in ("all", "gmail") else []
 
     interleaved: list[dict] = []
     for i in range(max(len(a_queue), len(b_queue))):
