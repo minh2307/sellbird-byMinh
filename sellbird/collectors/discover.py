@@ -1486,9 +1486,116 @@ class ScavioSearch(ScavioProvider):
         return out
 
 
+class NPPESProvider(DiscoveryProvider):
+    """Official US CMS/NPI Registry (NPPES) for healthcare organizations.
+
+    Free, unlimited, no API key required. Filters directly by 5-digit US ZIP
+    code and returns organization name, practice location address, phone and
+    category/taxonomy.
+    """
+
+    key = "nppes"
+    label = "NPPES (US Healthcare NPI Registry)"
+    kind = "listings"
+    needs_coordinates = False
+    blurb = ("Free official US CMS/NPI registry of healthcare organizations "
+             "(clinics, home health, senior care). Filters directly by US ZIP "
+             "code and returns address, phone and authorized official.")
+    cost_note = "free"
+    free_tier = "unlimited, no API key required"
+    env_keys = ()
+    caveat = ("US healthcare organizations only; no website/email directly "
+              "(Sellbird enriches those from search/website).")
+
+    _TAXONOMY_HINTS = (
+        ("clinic", "Clinic/Center"),
+        ("home health", "Home Health"),
+        ("hospice", "Hospice"),
+        ("nursing", "Nursing"),
+        ("assisted", "Assisted Living"),
+        ("senior", "Adult"),
+        ("medical", "Clinic/Center"),
+    )
+
+    async def fetch(self, client, env, query):
+        params: dict[str, str | int] = {
+            "version": "2.1",
+            "enumeration_type": "NPI-2",
+            "limit": min(max(1, query.limit), 200),
+        }
+        loc_text = f"{query.location} {query.term}"
+        zip_match = re.search(r"\b(\d{5})\b", loc_text)
+        if zip_match:
+            params["postal_code"] = zip_match.group(1)
+        elif query.location:
+            city, _, state = query.location.partition(",")
+            if city.strip():
+                params["city"] = city.strip()
+            if state.strip():
+                st = state.strip().split()[0]
+                if len(st) == 2:
+                    params["state"] = st.upper()
+
+        term_lower = (query.term or "").lower()
+        taxonomy = next(
+            (desc for kw, desc in self._TAXONOMY_HINTS if kw in term_lower), ""
+        )
+        if taxonomy:
+            params["taxonomy_description"] = taxonomy
+
+        r = await client.get("https://npiregistry.cms.hhs.gov/api/", params=params)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("results") and "taxonomy_description" in params:
+            # Fallback without taxonomy filter so ZIP searches don't return empty.
+            fallback = dict(params)
+            fallback.pop("taxonomy_description", None)
+            r = await client.get("https://npiregistry.cms.hhs.gov/api/", params=fallback)
+            r.raise_for_status()
+            data = r.json()
+
+        self.last_cost = 0.0
+        out: list[Business] = []
+        for item in data.get("results") or []:
+            basic = item.get("basic") or {}
+            name = (basic.get("organization_name") or "").strip()
+            npi = str(item.get("number") or "").strip()
+            if not (name and npi):
+                continue
+            addrs = item.get("addresses") or []
+            loc = next((a for a in addrs if a.get("address_purpose") == "LOCATION"),
+                       addrs[0] if addrs else {})
+            city = (loc.get("city") or "").strip()
+            state = (loc.get("state") or "").strip()
+            postal = (loc.get("postal_code") or "")[:5]
+            state_zip = f"{state} {postal}".strip()
+            address = ", ".join(filter(None, [
+                (loc.get("address_1") or "").strip(),
+                (loc.get("address_2") or "").strip(),
+                city,
+                state_zip,
+            ]))
+            taxonomies = item.get("taxonomies") or []
+            category = (taxonomies[0].get("desc") or "") if taxonomies else ""
+            phone = (loc.get("telephone_number")
+                     or basic.get("authorized_official_telephone_number") or "")
+            out.append(Business(
+                name=name,
+                phone=phone,
+                address=address,
+                location=f"{city.title()}, {state}".strip(", "),
+                category=category,
+                external_id=f"nppes:{npi}",
+                source_url=f"https://npiregistry.cms.hhs.gov/provider-view/{npi}",
+                provider=self.key,
+            ))
+        return out
+
+
 PROVIDERS: dict[str, DiscoveryProvider] = {
     p.key: p for p in (
         OpenStreetMap(),
+        NPPESProvider(),
         TinyFish(),
         DataForSEOListings(),
         DataForSEOSerp(),

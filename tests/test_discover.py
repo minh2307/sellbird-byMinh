@@ -1770,3 +1770,53 @@ async def test_osm_maps_food_and_drink_terms():
     assert provider._tags("esnaf lokantası") == ["amenity=restaurant"]
     assert provider._tags("meyhane") == ["amenity=restaurant", "amenity=bar"]
     assert provider._tags("kafe") == ["amenity=cafe"]
+
+
+@pytest.mark.asyncio
+async def test_nppes_provider_fetch_zip_92845(monkeypatch):
+    seen_params = []
+    payload = {
+        "result_count": 1,
+        "results": [{
+            "number": "1083385785",
+            "basic": {
+                "organization_name": "ADVANCE HEALTHCARE SOLUTIONS INC",
+                "authorized_official_first_name": "JIHANN",
+                "authorized_official_last_name": "THONEY",
+                "authorized_official_title_or_position": "Owner",
+                "authorized_official_telephone_number": "7144231636",
+            },
+            "addresses": [{
+                "address_purpose": "LOCATION",
+                "address_1": "12062 VALLEY VIEW ST STE 140",
+                "city": "GARDEN GROVE",
+                "state": "CA",
+                "postal_code": "928451777",
+                "telephone_number": "714-406-5208",
+            }],
+            "taxonomies": [{"desc": "Nurse Practitioner, Adult Health"}],
+        }],
+    }
+
+    def handler(request):
+        seen_params.append(dict(request.url.params))
+        return httpx.Response(200, json=payload)
+
+    provider = D.PROVIDERS["nppes"]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await provider.fetch(
+            client, {}, D.DiscoveryQuery(term="Outpatient clinics", location="Garden Grove, CA 92845", limit=10)
+        )
+
+    assert provider.last_cost == 0.0
+    assert seen_params[0]["postal_code"] == "92845"
+    assert seen_params[0]["enumeration_type"] == "NPI-2"
+    assert len(rows) == 1
+    biz = rows[0]
+    assert biz.name == "ADVANCE HEALTHCARE SOLUTIONS INC"
+    assert biz.phone == "714-406-5208"
+    assert "92845" in biz.address
+    assert biz.location == "Garden Grove, CA"
+    assert biz.category == "Nurse Practitioner, Adult Health"
+    assert biz.external_id == "nppes:1083385785"
+    assert biz.provider == "nppes"
